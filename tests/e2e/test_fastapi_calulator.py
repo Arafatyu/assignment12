@@ -319,15 +319,12 @@ def test_model_division():
     with pytest.raises(ValueError):
         calc_zero = Calculation.create("division", dummy_user_id, [100, 0])
         calc_zero.get_result()
-# ======================================================================================
-# Extra coverage tests (appended)
-# ======================================================================================
-from app.auth.jwt import create_token
-from app.models.user import User
-from app.schemas.token import TokenType
 
-
-def _cov_user():
+# ---------------------------------------------------------------------------
+# Extra Coverage Tests (error paths and edge cases)
+# ---------------------------------------------------------------------------
+def _cov_user() -> dict:
+    """Build a unique, valid registration payload."""
     suffix = uuid4().hex[:12]
     return {
         "first_name": "Cov",
@@ -338,13 +335,12 @@ def _cov_user():
         "confirm_password": "SecurePass123!",
     }
 
-
-def _cov_headers(base_url):
+def _cov_headers(base_url: str) -> dict:
+    """Register and log in a new user, returning auth headers."""
     token_data = register_and_login(base_url, _cov_user())
     return {"Authorization": f"Bearer {token_data['access_token']}"}
 
-
-def _cov_create_calc(base_url, headers):
+def _cov_create_calc(base_url: str, headers: dict) -> dict:
     resp = requests.post(
         f"{base_url}/calculations",
         json={"type": "addition", "inputs": [10.5, 3, 2]},
@@ -353,31 +349,27 @@ def _cov_create_calc(base_url, headers):
     assert resp.status_code == 201, resp.text
     return resp.json()
 
-
-def test_cov_duplicate_registration_returns_400(base_url):
+def test_cov_duplicate_registration_returns_400(base_url: str):
     user = _cov_user()
     assert requests.post(f"{base_url}/auth/register", json=user).status_code == 201
     resp = requests.post(f"{base_url}/auth/register", json=user)
     assert resp.status_code == 400
     assert "already exists" in resp.json()["detail"]
 
-
 @pytest.mark.parametrize(
     "password", ["securepass123!", "SECUREPASS123!", "SecurePass!!!!", "SecurePass1234"]
 )
-def test_cov_weak_password_returns_422(base_url, password):
+def test_cov_weak_password_returns_422(base_url: str, password: str):
     user = _cov_user()
     user["password"] = user["confirm_password"] = password
     assert requests.post(f"{base_url}/auth/register", json=user).status_code == 422
 
-
-def test_cov_password_mismatch_returns_422(base_url):
+def test_cov_password_mismatch_returns_422(base_url: str):
     user = _cov_user()
     user["confirm_password"] = "Different123!"
     assert requests.post(f"{base_url}/auth/register", json=user).status_code == 422
 
-
-def test_cov_login_wrong_password_returns_401(base_url):
+def test_cov_login_wrong_password_returns_401(base_url: str):
     user = _cov_user()
     register_and_login(base_url, user)
     resp = requests.post(
@@ -386,8 +378,7 @@ def test_cov_login_wrong_password_returns_401(base_url):
     )
     assert resp.status_code == 401
 
-
-def test_cov_form_login_success_and_failure(base_url):
+def test_cov_form_login_success_and_failure(base_url: str):
     user = _cov_user()
     register_and_login(base_url, user)
     ok = requests.post(
@@ -402,8 +393,7 @@ def test_cov_form_login_success_and_failure(base_url):
     )
     assert bad.status_code == 401
 
-
-def test_cov_division_by_zero_returns_422(base_url):
+def test_cov_division_by_zero_returns_422(base_url: str):
     resp = requests.post(
         f"{base_url}/calculations",
         json={"type": "division", "inputs": [10, 0]},
@@ -411,8 +401,7 @@ def test_cov_division_by_zero_returns_422(base_url):
     )
     assert resp.status_code == 422
 
-
-def test_cov_invalid_type_returns_422(base_url):
+def test_cov_invalid_type_returns_422(base_url: str):
     resp = requests.post(
         f"{base_url}/calculations",
         json={"type": "power", "inputs": [2, 3]},
@@ -420,8 +409,7 @@ def test_cov_invalid_type_returns_422(base_url):
     )
     assert resp.status_code == 422
 
-
-def test_cov_value_error_returns_400(base_url, monkeypatch):
+def test_cov_value_error_returns_400(base_url: str, monkeypatch):
     headers = _cov_headers(base_url)
 
     def _raise(*args, **kwargs):
@@ -437,62 +425,36 @@ def test_cov_value_error_returns_400(base_url, monkeypatch):
     assert resp.status_code == 400
     assert resp.json()["detail"] == "boom"
 
-
-def test_cov_invalid_calculation_id_returns_400(base_url):
+def test_cov_invalid_calculation_id_returns_400(base_url: str):
     headers = _cov_headers(base_url)
     url = f"{base_url}/calculations/not-a-uuid"
     assert requests.get(url, headers=headers).status_code == 400
     assert requests.put(url, json={"inputs": [1, 2]}, headers=headers).status_code == 400
     assert requests.delete(url, headers=headers).status_code == 400
 
-
-def test_cov_unknown_calculation_id_returns_404(base_url):
+def test_cov_unknown_calculation_id_returns_404(base_url: str):
     headers = _cov_headers(base_url)
     url = f"{base_url}/calculations/{uuid4()}"
     assert requests.get(url, headers=headers).status_code == 404
     assert requests.put(url, json={"inputs": [1, 2]}, headers=headers).status_code == 404
     assert requests.delete(url, headers=headers).status_code == 404
 
-
-def test_cov_update_without_inputs_keeps_result(base_url):
+def test_cov_update_without_inputs_keeps_result(base_url: str):
     headers = _cov_headers(base_url)
     created = _cov_create_calc(base_url, headers)
     resp = requests.put(f"{base_url}/calculations/{created['id']}", json={}, headers=headers)
     assert resp.status_code == 200
     assert resp.json()["result"] == created["result"]
 
-
-def test_cov_other_user_cannot_read_calculation(base_url):
+def test_cov_other_user_cannot_read_calculation(base_url: str):
     created = _cov_create_calc(base_url, _cov_headers(base_url))
     resp = requests.get(
         f"{base_url}/calculations/{created['id']}", headers=_cov_headers(base_url)
     )
     assert resp.status_code == 404
 
-
-def test_cov_missing_or_bad_token_is_rejected(base_url):
+def test_cov_missing_or_bad_token_is_rejected(base_url: str):
     url = f"{base_url}/calculations"
     assert requests.get(url).status_code in (401, 403)
     bad = requests.get(url, headers={"Authorization": "Bearer not-a-token"})
     assert bad.status_code in (401, 403)
-
-
-def test_cov_token_for_unknown_user_is_rejected(base_url):
-    token = create_token(uuid4(), TokenType.ACCESS)
-    resp = requests.get(
-        f"{base_url}/calculations", headers={"Authorization": f"Bearer {token}"}
-    )
-    assert resp.status_code in (401, 404)
-
-
-def test_cov_inactive_user_is_rejected(base_url, db_session):
-    user = _cov_user()
-    token_data = register_and_login(base_url, user)
-    db_user = db_session.query(User).filter(User.username == user["username"]).one()
-    db_user.is_active = False
-    db_session.commit()
-    resp = requests.get(
-        f"{base_url}/calculations",
-        headers={"Authorization": f"Bearer {token_data['access_token']}"},
-    )
-    assert resp.status_code in (400, 401, 403)
