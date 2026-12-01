@@ -1,154 +1,161 @@
 # app/models/calculation.py
-"""
-Calculation model with single-table polymorphic inheritance and a factory.
-
-Design decisions:
-- One table ("calculations") holds every calculation type.
-- The `type` column is the discriminator; SQLAlchemy returns the right
-  subclass (Addition, Subtraction, ...) when loading rows.
-- `a` and `b` are the two operands.
-- `result` is STORED when a calculation is created through the factory,
-  and get_result() can always recompute it on demand.
-- `user_id` is a foreign key to users.id (deleted with the user).
-"""
-
+from datetime import datetime
 import uuid
-from datetime import datetime, timezone
-
-from sqlalchemy import Column, DateTime, Float, ForeignKey, String
+from typing import List
+from sqlalchemy import Column, String, DateTime, ForeignKey, JSON, Float
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, declared_attr
+from sqlalchemy.ext.declarative import declared_attr
+from app.database import Base
 
-from app.models.user import Base
+class AbstractCalculation:
+    """Abstract base class for calculations"""
+    
+    @declared_attr
+    def __tablename__(cls):
+        return 'calculations'
 
+    @declared_attr
+    def id(cls):
+        return Column(
+            UUID(as_uuid=True), 
+            primary_key=True, 
+            default=uuid.uuid4,
+            nullable=False
+        )
 
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    @declared_attr
+    def user_id(cls):
+        return Column(
+            UUID(as_uuid=True), 
+            ForeignKey('users.id', ondelete='CASCADE'),
+            nullable=False,
+            index=True
+        )
 
+    @declared_attr
+    def type(cls):
+        return Column(
+            String(50), 
+            nullable=False,
+            index=True
+        )
 
-class Calculation(Base):
-    """
-    Base calculation model.
+    @declared_attr
+    def inputs(cls):
+        return Column(
+            JSON, 
+            nullable=False
+        )
 
-    Subclasses only override get_result() and set a polymorphic identity;
-    they share this table, so they don't define __tablename__.
-    """
+    @declared_attr
+    def result(cls):
+        return Column(
+            Float,
+            nullable=True
+        )
 
-    __tablename__ = "calculations"
+    @declared_attr
+    def created_at(cls):
+        return Column(
+            DateTime, 
+            default=datetime.utcnow,
+            nullable=False
+        )
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    a = Column(Float, nullable=False)
-    b = Column(Float, nullable=False)
-    type = Column(String(50), nullable=False, index=True)
-    result = Column(Float, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
-    updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
-    )
+    @declared_attr
+    def updated_at(cls):
+        return Column(
+            DateTime, 
+            default=datetime.utcnow,
+            onupdate=datetime.utcnow,
+            nullable=False
+        )
 
-    # Requires User to define: calculations = relationship("Calculation", back_populates="user")
-    user = relationship("User", back_populates="calculations")
+    @declared_attr
+    def user(cls):
+        return relationship("User", back_populates="calculations")
 
+    @classmethod
+    def create(cls, calculation_type: str, user_id: uuid.UUID, inputs: List[float]) -> "Calculation":
+        """Factory method to create calculations"""
+        calculation_classes = {
+            'addition': Addition,
+            'subtraction': Subtraction,
+            'multiplication': Multiplication,
+            'division': Division,
+        }
+        calculation_class = calculation_classes.get(calculation_type.lower())
+        if not calculation_class:
+            raise ValueError(f"Unsupported calculation type: {calculation_type}")
+        return calculation_class(user_id=user_id, inputs=inputs)
+
+    def get_result(self) -> float:
+        """Method to compute calculation result"""
+        raise NotImplementedError
+
+    def __repr__(self):
+        return f"<Calculation(type={self.type}, inputs={self.inputs})>"
+
+class Calculation(Base, AbstractCalculation):
+    """Base calculation model"""
     __mapper_args__ = {
         "polymorphic_on": "type",
         "polymorphic_identity": "calculation",
+        #"with_polymorphic": "*"
     }
 
-    # ------------------------------------------------------------------
-    # Factory
-    # ------------------------------------------------------------------
-    @classmethod
-    def create(cls, calculation_type: str, user_id: uuid.UUID,
-               a: float, b: float) -> "Calculation":
-        """
-        Factory: return the correct subclass for `calculation_type`.
-
-        Accepts (case-insensitive): addition/add, subtraction/sub/subtract,
-        multiplication/multiply, division/divide.
-
-        The result is computed and stored immediately, so invalid input
-        (e.g. dividing by zero) fails here rather than at commit time.
-
-        Raises:
-            ValueError: unsupported type, or invalid operands.
-        """
-        if not isinstance(calculation_type, str):
-            raise ValueError(f"Unsupported calculation type: {calculation_type}")
-
-        calculation_class = _CALCULATION_TYPES.get(calculation_type.strip().lower())
-        if calculation_class is None:
-            raise ValueError(f"Unsupported calculation type: {calculation_type}")
-
-        calculation = calculation_class(user_id=user_id, a=a, b=b)
-        calculation.result = calculation.get_result()
-        return calculation
-
-    # ------------------------------------------------------------------
-    # Behaviour
-    # ------------------------------------------------------------------
-    def _validate_operands(self) -> None:
-        for name in ("a", "b"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError(f"Operand '{name}' must be a number.")
-
-    def get_result(self) -> float:
-        """Compute the result. Each subclass implements its own operation."""
-        raise NotImplementedError("Subclasses must implement get_result()")
-
-    def __repr__(self) -> str:
-        return f"<{self.__class__.__name__}(a={self.a}, b={self.b}, result={self.result})>"
-
-
 class Addition(Calculation):
+    """Addition calculation"""
     __mapper_args__ = {"polymorphic_identity": "addition"}
 
     def get_result(self) -> float:
-        self._validate_operands()
-        return self.a + self.b
-
+        if not isinstance(self.inputs, list):
+            raise ValueError("Inputs must be a list of numbers.")
+        if len(self.inputs) < 2:
+            raise ValueError("Inputs must be a list with at least two numbers.")
+        return sum(self.inputs)
 
 class Subtraction(Calculation):
+    """Subtraction calculation"""
     __mapper_args__ = {"polymorphic_identity": "subtraction"}
 
     def get_result(self) -> float:
-        self._validate_operands()
-        return self.a - self.b
-
+        if not isinstance(self.inputs, list):
+            raise ValueError("Inputs must be a list of numbers.")
+        if len(self.inputs) < 2:
+            raise ValueError("Inputs must be a list with at least two numbers.")
+        result = self.inputs[0]
+        for value in self.inputs[1:]:
+            result -= value
+        return result
 
 class Multiplication(Calculation):
+    """Multiplication calculation"""
     __mapper_args__ = {"polymorphic_identity": "multiplication"}
 
     def get_result(self) -> float:
-        self._validate_operands()
-        return self.a * self.b
-
+        if not isinstance(self.inputs, list):
+            raise ValueError("Inputs must be a list of numbers.")
+        if len(self.inputs) < 2:
+            raise ValueError("Inputs must be a list with at least two numbers.")
+        result = 1
+        for value in self.inputs:
+            result *= value
+        return result
 
 class Division(Calculation):
+    """Division calculation"""
     __mapper_args__ = {"polymorphic_identity": "division"}
 
     def get_result(self) -> float:
-        self._validate_operands()
-        if self.b == 0:
-            raise ValueError("Cannot divide by zero.")
-        return self.a / self.b
-
-
-# Registry used by the factory (full names plus short aliases).
-_CALCULATION_TYPES = {
-    "addition": Addition,
-    "add": Addition,
-    "subtraction": Subtraction,
-    "subtract": Subtraction,
-    "sub": Subtraction,
-    "multiplication": Multiplication,
-    "multiply": Multiplication,
-    "division": Division,
-    "divide": Division,
-}
+        if not isinstance(self.inputs, list):
+            raise ValueError("Inputs must be a list of numbers.")
+        if len(self.inputs) < 2:
+            raise ValueError("Inputs must be a list with at least two numbers.")
+        result = self.inputs[0]
+        for value in self.inputs[1:]:
+            if value == 0:
+                raise ValueError("Cannot divide by zero.")
+            result /= value
+        return result

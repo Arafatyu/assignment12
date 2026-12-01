@@ -1,3 +1,4 @@
+# app/database_init.py
 from app.database import engine
 from app.models.user import Base
 

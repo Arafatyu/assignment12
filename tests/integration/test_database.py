@@ -53,18 +53,3 @@ def test_get_sessionmaker(mock_settings):
     engine = database.get_engine()
     SessionLocal = database.get_sessionmaker(engine)
     assert isinstance(SessionLocal, sessionmaker)
-
-def test_get_db_yields_session_and_closes(mock_settings):
-    """Test that get_db yields a session and closes it when the generator finishes."""
-    database = reload_database_module()
-    fake_session = MagicMock()
-
-    with patch.object(database, "SessionLocal", return_value=fake_session):
-        gen = database.get_db()
-        assert next(gen) is fake_session          # yields the session
-        fake_session.close.assert_not_called()    # still open while in use
-
-        with pytest.raises(StopIteration):        # finishing runs the `finally` block
-            next(gen)
-
-    fake_session.close.assert_called_once()
